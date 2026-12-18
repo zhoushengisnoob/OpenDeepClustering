@@ -23,7 +23,7 @@ from opendeepclustering.estimators import (
     IDEC,
     VaDE,
 )
-from opendeepclustering.data import load_dataset
+from opendeepclustering.data import load_dataset, shape_signature
 from opendeepclustering.metrics import embedding_effective_rank, evaluate_clustering
 
 
@@ -164,10 +164,7 @@ def run_benchmark(config_path: str | Path):
             "samples": len(X),
             "features": int(np.prod(X.shape[1:])),
             "sample_shape": list(X.shape[1:]),
-            "shape_signature": {
-                "sample_shape": list(X.shape[1:]),
-                "dtype": X.dtype.str,
-            },
+            "shape_signature": shape_signature(X),
             "features_sha256": _array_sha256(X),
             "labels_sha256": _array_sha256(y),
         },

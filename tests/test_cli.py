@@ -9,6 +9,7 @@ from sklearn.datasets import make_blobs
 
 from opendeepclustering import DEC
 from opendeepclustering.cli import _load_dataset, main, run_benchmark
+from opendeepclustering.data import load_dataset, normalize
 
 
 def test_cli_and_python_runner_share_output_schema(tmp_path, capsys):
@@ -191,6 +192,25 @@ def test_shape_signature_distinguishes_same_bytes_in_cli_records(tmp_path, capsy
     assert len(set(feature_digests)) == 1
     assert len({json.dumps(signature, sort_keys=True) for signature in signatures}) == len(arrays)
 
+
+@pytest.mark.parametrize("recipe", ["global_rms", "dec", "unit"])
+def test_normalize_uint8_matches_float_reference_and_loader(tmp_path, recipe):
+    pixels = np.array([[0, 255], [128, 0]], dtype=np.uint8)
+    np.savez(tmp_path / "pixels.npz", X=pixels, y=np.array([0, 1]))
+    spec = {"kind": "npz", "path": "pixels.npz", "normalization": recipe}
+
+    reference = pixels.astype(np.float64)
+    if recipe == "unit":
+        divisor = 255.0
+    else:
+        axis = 1 if recipe == "dec" else None
+        divisor = np.sqrt(np.mean(reference**2, axis=axis, keepdims=True))
+
+    actual = normalize(pixels, recipe)
+    np.testing.assert_allclose(actual, reference / divisor, rtol=1e-6)
+    np.testing.assert_array_equal(actual, load_dataset(spec, tmp_path).features)
+
+
 def test_shape_signature_distinguishes_layouts_a_digest_cannot(tmp_path):
     """Flattened and NCHW views share a byte digest; the signature must differ.
 
@@ -223,6 +243,10 @@ def test_shape_signature_distinguishes_layouts_a_digest_cannot(tmp_path):
 
     flat_result = run_benchmark(_write(tmp_path, flat, "flat"))
     nchw_result = run_benchmark(_write(tmp_path, nchw, "nchw"))
+
+    for config, result in [(flat, flat_result), (nchw, nchw_result)]:
+        bundle = load_dataset(config["dataset"], tmp_path)
+        assert bundle.provenance["shape_signature"] == result["dataset"]["shape_signature"]
 
     # Same bytes in both layouts, so the digest cannot tell them apart.
     assert (

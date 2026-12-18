@@ -29,10 +29,10 @@ def array_sha256(array) -> str:
     return hashlib.sha256(np.ascontiguousarray(array).view(np.uint8)).hexdigest()
 
 
-def shape_signature(array) -> str:
+def shape_signature(array) -> dict[str, list[int] | str]:
     """Describe sample layout and dtype, which a byte digest cannot."""
     array = np.asarray(array)
-    return f"{tuple(array.shape[1:])}:{array.dtype}"
+    return {"sample_shape": list(array.shape[1:]), "dtype": array.dtype.str}
 
 
 @dataclass(frozen=True)
@@ -49,12 +49,14 @@ class DatasetBundle:
 
 
 def normalize(X: np.ndarray, normalization: str | None, *, divisor: float | None = None):
-    """Apply one of the closed set of preprocessing recipes.
+    """Apply a preprocessing recipe using the loader's float32 input convention.
 
     ``divisor`` supplies the ``global_rms`` constant. Pass the value computed
     over the full dataset so a subset and the whole dataset stay on one scale;
     recomputing it per subset would give each its own.
     """
+    # Cast before squaring or taking absolute values to avoid integer overflow.
+    X = np.asarray(X, dtype=np.float32)
     if normalization == "global_rms":
         scale = divisor if divisor is not None else float(
             np.sqrt(np.mean(np.square(X)))
