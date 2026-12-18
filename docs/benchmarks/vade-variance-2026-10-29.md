@@ -1,5 +1,7 @@
 # VaDE seed variance (2026-10-29)
 
+> **Status update.** [#23](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/23#issuecomment-6516848439) reopened this investigation. The observations below apply to the measured protocol. The original conclusion about intrinsic instability and the proposed next experiment are superseded pending checks against the authors' training schedule and separate mixture optimizer.
+
 This record characterises why VaDE's MNIST result varies materially across seeds, using training-state evidence rather than final scores alone. The conclusion is that the spread originates in the pretrained embedding the Gaussian mixture is initialised on, and that ELBO training amplifies rather than closes the resulting gap.
 
 No implementation change is applied here. One candidate correction is measured and reported as insufficiently supported for adoption at this sample size.
@@ -90,7 +92,7 @@ Six deterministic tests, none requiring a GPU:
 
 VaDE has no checkpoint or resume path — only DEC and IDEC implement one through `_torch_dec.py` — so restart reproducibility is the property available to test. It also underpins this report: per-seed spread is only interpretable if a single seed is itself repeatable.
 
-## Declared status: validated with stated instability
+## Original assessment (superseded)
 
 VaDE is a **validated practical reference with stated instability**.
 

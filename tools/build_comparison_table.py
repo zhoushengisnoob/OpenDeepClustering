@@ -1,10 +1,7 @@
 """Generate the configuration-matched method comparison from committed records.
 
-Methods are grouped by a protocol key built from the facts that make two runs
-comparable: dataset digests, sample and feature counts, preprocessing recipe,
-and metric definitions. Methods sharing a key appear in one table and may be
-read against each other. Methods with different keys appear in separate
-tables and must not be.
+Group only runs sharing input, representation, seeds and scoring protocol.
+Keep the estimator configuration identifiable within each group.
 
 Nothing here reads the GPU server. Every value comes from the per-seed metrics
 in docs/benchmarks/records/, so the table regenerates anywhere the repository
@@ -21,11 +18,12 @@ import json
 import math
 import statistics as st
 import sys
+from collections import Counter
 from pathlib import Path
 
 RECORDS_DIR = Path("docs/benchmarks/records")
 OUTPUT = Path("docs/benchmarks/comparison.md")
-METRICS = ("acc", "nmi", "ari")
+METRICS = ("acc", "nmi", "ari", "f1")
 
 T_CRITICAL_95 = {
     1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
@@ -36,7 +34,7 @@ T_CRITICAL_95 = {
 # Evidence status per estimator, mirroring docs/algorithms.md.
 STATUS = {
     "AutoencoderKMeans": "Architecture reference",
-    "VaDE": "Validated with stated instability",
+    "VaDE": "Under investigation ([#23](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/23))",
     "DeepCluster": "Unresolved: known defect",
     "DEC": "Reference implementation",
     "IDEC": "Reference implementation",
@@ -45,30 +43,18 @@ STATUS = {
 # Caveats that must travel with a figure rather than sit in prose elsewhere.
 CAVEATS = {
     "VaDE": (
-        "Seed range 0.149 in ACC. Quote with seed count and interval; see the "
+        "The training schedule and optimizer differ from the authors’ code. See the "
         "[variance record](vade-variance-2026-10-29.md)."
     ),
     "DeepCluster": (
-        "**Below raw-pixel KMeans (0.5342).** Embedding collapses at "
+        "Below raw-pixel KMeans under this protocol. The embedding collapses at "
         "initialisation; see the [collapse record](deepcluster-collapse-2026-10-28.md)."
     ),
 }
 
-CONFIG_LINK = (
-    "https://github.com/zhoushengisnoob/OpenDeepClustering/blob/master/"
-    "configs/benchmarks/{name}"
-)
 # Superseded records stay committed for traceability but are excluded from the
 # comparison, which shows the current protocol for each method.
 SUPERSEDED = {"mnist-5seed-dec-idec-2026-09-15"}
-
-CONFIG_FILE = {
-    "AutoencoderKMeans": "autoencoder_kmeans_mnist_reference.yaml",
-    "VaDE": "vade_mnist_reference.yaml",
-    "DeepCluster": "deepcluster_mnist_reference.yaml",
-    "DEC": "dec_mnist_reference.yaml",
-    "IDEC": "idec_mnist_reference.yaml",
-}
 
 
 def interval(values: list[float]) -> tuple[float, float, float]:
@@ -82,30 +68,75 @@ def interval(values: list[float]) -> tuple[float, float, float]:
     return mean, sample_sd, half
 
 
+def config_digest(estimator: str, block: dict) -> str:
+    """Fingerprint the recorded configuration, independent of the current YAML."""
+    config = {
+        "estimator": estimator,
+        "parameters": block["parameters"],
+        "dataset": block["dataset"]["config"],
+    }
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 def protocol_key(block: dict) -> tuple:
-    """The facts that decide whether two runs may be compared at all."""
+    """Use the shared loader's identity without guessing missing archive fields."""
     dataset = block["dataset"]
     config = dataset["config"]
+    shape = dataset.get("sample_shape")
+    dtype = None
+    if "shape_signature" in dataset:
+        signature = dataset["shape_signature"]
+        if not isinstance(signature, dict) or not {"sample_shape", "dtype"} <= signature.keys():
+            raise ValueError("Incomplete shape_signature")
+        if shape is not None and shape != signature["sample_shape"]:
+            raise ValueError("sample_shape disagrees with shape_signature")
+        shape, dtype = signature["sample_shape"], signature["dtype"]
+        if not isinstance(dtype, str) or not dtype or shape is None:
+            raise ValueError("Incomplete shape_signature")
+    if shape is not None and (
+        not isinstance(shape, list) or not shape
+        or any(type(size) is not int or size <= 0 for size in shape)
+        or math.prod(shape) != dataset["features"]
+    ):
+        raise ValueError("Invalid sample_shape for feature count")
+
+    seeds = tuple(sorted(entry["seed"] for entry in block["per_seed"]))
+    if (
+        not seeds or len(set(seeds)) != len(seeds)
+        or len(seeds) != block["n_runs"] or tuple(sorted(block["seeds"])) != seeds
+    ):
+        raise ValueError("Duplicate, missing or unexpected seeds")
+    # CLI commits pin the scoring implementation. Compare dense encoders by
+    # their layer widths, including the latent width stored separately by VaDE.
+    params = block["parameters"]
+    widths = params.get("dims")
+    if "hidden_dims" in params and "latent_dim" in params:
+        widths = [*params["hidden_dims"], params["latent_dim"]]
     return (
-        config.get("kind"),
-        dataset["samples"],
-        dataset["features"],
-        config.get("split"),
-        config.get("normalization"),
-        bool(config.get("flatten", True)),
-        dataset["features_sha256"],
-        dataset["labels_sha256"],
+        config["kind"], dataset["samples"], dataset["features"],
+        config.get("split"), config.get("normalization"),
+        config.get("flatten", True), tuple(config.get("reshape") or ()),
+        tuple(shape) if shape is not None else None, dtype,
+        dataset["features_sha256"], dataset["labels_sha256"], seeds,
+        params.get("n_clusters"), tuple(widths) if widths else None,
+        block["git_sha"], block["schema_version"],
     )
 
 
 def describe_key(key: tuple) -> list[str]:
-    kind, samples, features, split, normalization, flatten, features_sha, labels_sha = key
+    (kind, samples, features, split, normalization, flatten, reshape, shape,
+     dtype, features_sha, labels_sha, seeds, clusters, widths, commit, schema) = key
     return [
         f"- Dataset: `{kind}`, split `{split}`, {samples:,} samples x {features} features",
-        f"- Preprocessing: normalization `{normalization}`, "
-        f"flattened to 2D: {'yes' if flatten else 'no (NCHW retained)'}",
+        f"- Preprocessing: normalization `{normalization}`, flatten `{flatten}`, "
+        f"reshape `{list(reshape) if reshape else 'none'}`",
+        f"- Sample shape: `{list(shape) if shape else 'unrecorded'}`, "
+        f"dtype: `{dtype or 'unrecorded'}`",
+        f"- Clusters: {clusters}, dense layer widths: `{list(widths) if widths else 'n/a'}`",
+        f"- Seeds: `{', '.join(map(str, seeds))}`",
         f"- Feature digest after preprocessing: `{features_sha}`",
         f"- Label digest: `{labels_sha}`",
+        f"- Evaluation commit: `{commit}`, CLI schema: `{schema}`",
     ]
 
 
@@ -115,8 +146,21 @@ def load_records() -> list[tuple[str, dict, Path]]:
         if path.stem in SUPERSEDED:
             continue
         manifest = json.loads(path.read_text(encoding="utf-8"))
+        if manifest["integrity_problems"] or not manifest["estimators"]:
+            raise ValueError(f"{path}: failed audit: {manifest['integrity_problems']}")
+        total = sum(b["n_runs"] for b in manifest["estimators"].values())
+        if total != manifest["files_audited"]:
+            raise ValueError(f"{path}: incomplete audit")
         for estimator, block in manifest["estimators"].items():
+            reasons = Counter(entry["stop_reason"] for entry in block["per_seed"])
+            if (
+                reasons != block["stop_reasons"]
+                or set(reasons) - {"completed", "label_change_below_tol", "max_epochs"}
+            ):
+                raise ValueError(f"{path}: {estimator} has unverified stops: {reasons}")
             entries.append((estimator, block, path))
+    if not entries:
+        raise ValueError("No audited benchmark records")
     return entries
 
 
@@ -133,38 +177,43 @@ def render() -> str:
         "# Method comparison",
         "",
         "Generated by `tools/build_comparison_table.py` from the per-seed records "
-        "in [`records/`](records/). Every figure regenerates from a committed file; "
-        "no GPU or server access is needed.",
+        "in `docs/benchmarks/records/`. Every figure regenerates from a committed file. "
+        "No GPU or server access is needed.",
         "",
         "```bash",
+        "python tools/build_comparison_table.py",
         "python tools/build_comparison_table.py --check",
         "```",
         "",
-        "Methods are grouped by **protocol key**: dataset identity and digests, "
-        "sample and feature counts, split, and preprocessing. Methods inside one "
-        "group ran on byte-identical inputs and may be read against each other. "
-        "**Methods in different groups must not be compared** — a difference "
-        "between them mixes method and protocol.",
+        "Groups match input digests, split, preprocessing, available shape and dtype, "
+        "seed set, cluster count, dense widths and evaluation code. A missing signature "
+        "stays unknown and is grouped separately from a recorded signature. "
+        "The [loader contract](../architecture/dataset-contract.md) explains why "
+        "identical bytes can represent different inputs.",
         "",
-        "Deviations are sample standard deviations; intervals are two-sided 95% "
-        "Student-t confidence intervals for the mean. None of these figures is a "
-        "reproduction of a published result; see each method's specification for "
-        "the paper-fidelity boundary.",
+        "Rows are alphabetical. Each config ID links to the exact recorded settings "
+        "and shows the first 12 hex digits of SHA-256 over the sorted JSON for "
+        "`estimator`, `parameters` and `dataset` (the dataset configuration). "
+        "Training objectives, architectures and budgets may still differ within a group. "
+        "These are descriptive results for specific configurations, not a ranking.",
+        "",
+        "ACC and macro-F1 use Hungarian label matching. NMI uses the arithmetic mean "
+        "and ARI is the adjusted Rand index. Values are means ± sample standard "
+        "deviations with two-sided 95% t intervals for mean ACC. "
+        "See [algorithm status](../algorithms.md) for the limits of the evidence.",
+        "",
+        "The [20-seed audit](three-pattern-mnist-2026-09-18.md) and "
+        "[five-seed reference](dec-idec-globalrms-2026-10-30.md) report all planned "
+        "runs complete with no failures or interruptions. Records with audit errors "
+        "or incomplete runs block regeneration.",
         "",
     ]
 
     for index, (key, members) in enumerate(ordered, start=1):
-        members.sort(key=lambda item: -item[1]["aggregates"]["acc"]["mean"])
+        members.sort(key=lambda item: item[0])
         lines.append(f"## Protocol group {index}")
         lines.append("")
         lines.extend(describe_key(key))
-        commits = sorted({block["git_sha"] for _, block, _ in members})
-        lines.append(
-            "- Commit"
-            + ("s" if len(commits) > 1 else "")
-            + ": "
-            + ", ".join(f"`{sha[:12]}`" for sha in commits)
-        )
         environments = sorted(
             {
                 f"torch {block['environment']['torch']}, "
@@ -175,9 +224,9 @@ def render() -> str:
         lines.append("- Environment: " + "; ".join(environments))
         lines.append("")
         lines.append(
-            "| Estimator | Status | Seeds | ACC | ACC 95% CI | NMI | ARI | Stop | Config | Record |"
+            "| Estimator | Status | Seeds | ACC | ACC 95% CI | NMI | ARI | Macro-F1 | Stop | Config ID | Record |"
         )
-        lines.append("| --- | --- | ---: | ---: | :---: | ---: | ---: | --- | --- | --- |")
+        lines.append("| --- | --- | ---: | ---: | :---: | ---: | ---: | ---: | --- | --- | --- |")
         for estimator, block, path in members:
             per_seed = block["per_seed"]
             cells = {}
@@ -189,19 +238,16 @@ def render() -> str:
                 f"{reason} ({count})" if count != len(per_seed) else reason
                 for reason, count in sorted(block["stop_reasons"].items())
             )
-            config_name = CONFIG_FILE.get(estimator, "")
-            config_cell = (
-                f"[`{config_name}`]({CONFIG_LINK.format(name=config_name)})"
-                if config_name else "—"
-            )
+            config_cell = f"[`{config_digest(estimator, block)[:12]}`](records/{path.name})"
             acc_mean, acc_sd, acc_half = cells["acc"]
             lines.append(
                 "| `%s` | %s | %d | %.4f ± %.4f | [%.4f, %.4f] | %.4f ± %.4f | "
-                "%.4f ± %.4f | %s | %s | [%s](records/%s) |" % (
+                "%.4f ± %.4f | %.4f ± %.4f | %s | %s | [%s](records/%s) |" % (
                     estimator, STATUS.get(estimator, "—"), len(per_seed),
                     acc_mean, acc_sd, acc_mean - acc_half, acc_mean + acc_half,
                     cells["nmi"][0], cells["nmi"][1],
                     cells["ari"][0], cells["ari"][1],
+                    cells["f1"][0], cells["f1"][1],
                     stop, config_cell, path.stem, path.name,
                 )
             )
@@ -215,30 +261,19 @@ def render() -> str:
                 lines.append(f"- `{estimator}`: {note}")
             lines.append("")
 
-    if len(ordered) > 1:
-        lines.append("## Why the groups are separate")
-        lines.append("")
-        lines.append(
-            "The groups above differ in preprocessing, so their feature digests "
-            "differ and their numbers are not on a common scale. DEC and IDEC "
-            "divide the dataset by one global constant (`global_rms`), which "
-            "the normalization record shows is worth 0.083 accuracy over "
-            "per-sample scaling; the other representatives divide by the global "
-            "maximum (`unit`), and DeepCluster additionally keeps NCHW input. "
-            "Placing all five in one ranking would attribute a preprocessing "
-            "difference to the methods."
-        )
-        lines.append("")
-
-    lines.append("## Reference points")
-    lines.append("")
-    lines.append(
-        "On the unit-scaled 70,000-sample MNIST matrix, KMeans applied directly "
-        "to the raw 784 pixel features reaches 0.5342 ACC and 0.4807 NMI. A "
-        "representation learner scoring below that line is not contributing, "
-        "which is the basis for `DeepCluster`'s status."
-    )
-    lines.append("")
+    lines.extend([
+        "## Reading the MNIST records",
+        "",
+        "DEC and IDEC use [global RMS scaling](dec-idec-normalization-2026-10-30.md). "
+        "The other methods use `unit` scaling. DeepCluster keeps NCHW images "
+        "while AutoencoderKMeans and VaDE use flat vectors over the same bytes.",
+        "",
+        "The [DeepCluster image-scale experiment]"
+        "(https://github.com/zhoushengisnoob/OpenDeepClustering/issues/24) is deferred "
+        "pending a pooling repair and a matched normalization check on MNIST "
+        "([#22](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/22)).",
+        "",
+    ])
     return "\n".join(lines)
 
 
