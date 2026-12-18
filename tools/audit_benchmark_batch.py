@@ -46,14 +46,25 @@ def main() -> int:
     groups: dict[str, list] = defaultdict(list)
     problems: list[str] = []
 
+    if not files:
+        problems.append("No benchmark files found")
     for path in files:
         payload = json.loads(path.read_text(encoding="utf-8"))
+        if "config" not in payload:
+            problems.append(f"{path.name}: missing benchmark configuration")
+            continue
         estimator = payload["config"]["estimator"]
         runs = payload.get("runs", [])
         if len(runs) != 1:
             problems.append(f"{path.name}: expected 1 run, found {len(runs)}")
             continue
         run = runs[0]
+        if (
+            run.get("stop_reason") not in {"completed", "max_epochs", "label_change_below_tol"}
+            or any(metric not in run.get("metrics", {}) for metric in METRICS)
+        ):
+            problems.append(f"{path.name}: incomplete run ({run.get('stop_reason')})")
+            continue
         groups[estimator].append(
             {
                 "file": path.name,
@@ -67,6 +78,11 @@ def main() -> int:
                 "git_sha": payload.get("git_sha"),
                 "features_sha256": payload["dataset"]["features_sha256"],
                 "labels_digest": payload["dataset"]["labels_sha256"],
+                "layout": {
+                    key: payload["dataset"][key]
+                    for key in ("sample_shape", "shape_signature")
+                    if key in payload["dataset"]
+                },
                 "samples": payload["dataset"]["samples"],
                 "features": payload["dataset"]["features"],
                 "environment": payload["environment"],
@@ -92,9 +108,13 @@ def main() -> int:
         if missing:
             problems.append(f"{estimator}: missing seeds {sorted(missing)}")
 
+        unexpected = set(seeds) - expected_seeds
+        if unexpected:
+            problems.append(f"{estimator}: unexpected seeds {sorted(unexpected)}")
+
         # Every run of one estimator must share provenance and configuration.
         for field in ("git_sha", "features_sha256", "labels_digest", "samples",
-                      "features", "schema_version"):
+                      "features", "schema_version", "layout"):
             values = {json.dumps(entry[field], sort_keys=True) for entry in entries}
             if len(values) != 1:
                 problems.append(f"{estimator}: inconsistent {field}: {sorted(values)}")
@@ -149,6 +169,7 @@ def main() -> int:
                 "features_sha256": reference["features_sha256"],
                 "labels_sha256": reference["labels_digest"],
                 "config": reference["dataset_config"],
+                **reference["layout"],
             },
             "environment": reference["environment"],
             "parameters": reference["parameters"],

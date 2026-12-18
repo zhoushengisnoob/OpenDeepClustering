@@ -32,6 +32,7 @@ nav:
       - DeepCluster collapse (2026-10-28): benchmarks/deepcluster-collapse-2026-10-28.md
       - VaDE seed variance (2026-10-29): benchmarks/vade-variance-2026-10-29.md
   - Architecture:
+      - Dataset contract: architecture/dataset-contract.md
       - Estimator contract: architecture/estimator-contract.md
       - DEC/IDEC traceability: architecture/dec-idec-traceability.md
       - Four-pattern review: architecture/four-pattern-review.md

@@ -29,7 +29,8 @@ All notable changes to OpenDeepClustering are recorded here. The project follows
 - `tools/audit_benchmark_batch.py` takes the expected seed count as `--expected-seeds` instead of assuming 20, so a five-seed batch is not reported as incomplete.
 - Quoted DEC and IDEC deviations switched to sample standard deviations (ACC 0.0313 and 0.0327) for consistency with the other records; the 2026-09-15 page keeps its published population figures and now states which convention it uses.
 - Benchmark `schema_version` raised from 1 to 2 for the added `effective_rank` field.
-- `VaDE`'s documented status changed from architecture reference to validated with stated instability: its 20-seed MNIST accuracy of 0.7158 ± 0.0454 spans a range of 0.149, so figures must be quoted with the seed count and confidence interval. The spread originates in the pretrained embedding the mixture is initialised on, not in the mixture fit or component collapse.
+- VaDE is under investigation in [#23](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/23). The observed seed spread stands, but the training protocol differs from the authors' code.
+- The compact audit preserves sample shape and dtype when available. The comparison separates unmatched layouts and seed sets, links configuration digests to the archived settings, and reports macro-F1 alongside ACC, NMI and ARI.
 - `DeepCluster`'s documented status changed from architecture reference to known defect: its 20-seed MNIST accuracy of 0.2040 ± 0.0140 is below the 0.5342 reached by KMeans on raw pixels, so it must not be used as a baseline or correctness oracle.
 
 ## [0.2.0] - 2026-09-15

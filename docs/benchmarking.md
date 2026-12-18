@@ -14,6 +14,6 @@ The other taxonomy representatives use `autoencoder_kmeans_mnist_reference.yaml`
 
 The reference configurations encode the paper-facing profile: 784-500-500-2000-10 autoencoder, greedy denoising layer pretraining, full autoencoder fine-tuning, KMeans centroid initialization, full-dataset DEC targets, update interval and label-change stopping. IDEC uses `L_r + gamma L_c`; DEC updates only encoder and clustering parameters after initialization.
 
-Every `*_smoke.yaml` configuration is a CI wiring test, not an algorithm-quality claim. Formal quality claims require the committed multi-seed protocol on the GPU server and comparison against a configuration-matched historical or paper-reported range.
+Every `*_smoke.yaml` configuration checks CI wiring only. See the [dataset contract](architecture/dataset-contract.md) for the CLI's shape signature and the [comparison](benchmarks/comparison.md) for audited multi-seed results. Validate correctness against the authors' executable code or weights where available and label transcribed figures separately.
 
 Checkpoint writes are opt-in. Add `checkpoint: {save_to: path.pt}` to save model, optimizer and fit state; use `checkpoint: {resume_from: path.pt}` to continue from it. With multiple seeds, the CLI appends the seed to each saved filename. Estimators never create a checkpoint unless `save_checkpoint` is called explicitly.

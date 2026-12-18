@@ -16,14 +16,14 @@ OpenDeepClustering is a scikit-learn-style research library accompanying our [su
 | --- | --- | --- | --- |
 | Multi-stage | `AutoencoderKMeans` | Architecture reference | Dense tabular features |
 | Iterative | `DeepCluster` | **Unresolved: known defect, not usable for clustering quality** | Dense tabular features or NCHW image tensors |
-| Generative | `VaDE` | Validated with stated instability | Dense tabular features |
+| Generative | `VaDE` | Under investigation ([#23](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/23)) | Dense tabular features |
 | Simultaneous | `DEC`, `IDEC` | Reference implementations | Dense tabular features |
 
 All five expose `fit`, `fit_predict` and `transform`. `predict` is available when the chosen shallow clusterer supports it; DEC, IDEC and VaDE also expose soft assignments. VaDE additionally supports sampling. See the [algorithm status](docs/algorithms.md) and [estimator contract](docs/architecture/estimator-contract.md) for precise capabilities.
 
 No status on this table claims an exact reproduction of a paper's architecture or reported scores. Each one states what the evidence supports, and the [algorithm status](docs/algorithms.md) page defines the terms and links the records.
 
-MNIST accuracy over the committed reference configurations. These rows are **not** directly comparable with each other: DEC and IDEC use the per-sample DEC normalization their papers specify, and DeepCluster keeps NCHW input, so the three protocols produce different feature digests. The [method comparison](docs/benchmarks/comparison.md) groups them by protocol and states which rows may be read against each other.
+The [MNIST comparison](docs/benchmarks/comparison.md) separates three protocols. DEC and IDEC use `global_rms` on flat vectors. AutoencoderKMeans and VaDE use `unit` scaling on flat vectors. DeepCluster uses the same unit-scaled bytes in NCHW layout. Read each result with its configuration and seed set.
 
 | Estimator | MNIST ACC | Seeds | Record |
 | --- | ---: | ---: | --- |
@@ -37,9 +37,9 @@ DEC and IDEC reach published level: the DEC paper reports 0.8430 and the IDEC pa
 
 Two of these need a caveat carried with the number.
 
-`VaDE` works — it clearly beats clustering its own raw input — but its seed range on that batch is 0.149 in accuracy, so a single figure is misleading. Quote it with the seed count and confidence interval.
+`VaDE` varied substantially across 20 seeds (95% confidence interval for mean ACC [0.6945, 0.7370]). The training schedule and optimizer differ from the authors' code. [#23](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/23) is investigating how those differences affect the result.
 
-`DeepCluster` is **below the 0.5342 that KMeans reaches on raw pixels**, so it is currently a net negative contribution on this dataset. Its embedding collapses to an effectively one-dimensional representation at initialisation; repairing every defect found so far reaches 0.4140, still short of the raw-pixel reference. Treat it as a demonstration of the iterative pattern's wiring, not as a working clustering method.
+`DeepCluster` fell below raw-pixel KMeans on the recorded `unit` protocol. Its embedding collapses at initialization. [#22](https://github.com/zhoushengisnoob/OpenDeepClustering/issues/22) tracks the pooling repair and a matched normalization check. Use this implementation only to study the iterative pattern.
 
 ## Installation
 
