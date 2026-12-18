@@ -1,3 +1,4 @@
+import copy
 import json
 import hashlib
 
@@ -8,6 +9,7 @@ from sklearn.datasets import make_blobs
 
 from opendeepclustering import DEC
 from opendeepclustering.cli import _load_dataset, main, run_benchmark
+from opendeepclustering.data import load_dataset, normalize
 
 
 def test_cli_and_python_runner_share_output_schema(tmp_path, capsys):
@@ -189,3 +191,76 @@ def test_shape_signature_distinguishes_same_bytes_in_cli_records(tmp_path, capsy
         feature_digests.append(dataset["features_sha256"])
     assert len(set(feature_digests)) == 1
     assert len({json.dumps(signature, sort_keys=True) for signature in signatures}) == len(arrays)
+
+
+@pytest.mark.parametrize("recipe", ["global_rms", "dec", "unit"])
+def test_normalize_uint8_matches_float_reference_and_loader(tmp_path, recipe):
+    pixels = np.array([[0, 255], [128, 0]], dtype=np.uint8)
+    np.savez(tmp_path / "pixels.npz", X=pixels, y=np.array([0, 1]))
+    spec = {"kind": "npz", "path": "pixels.npz", "normalization": recipe}
+
+    reference = pixels.astype(np.float64)
+    if recipe == "unit":
+        divisor = 255.0
+    else:
+        axis = 1 if recipe == "dec" else None
+        divisor = np.sqrt(np.mean(reference**2, axis=axis, keepdims=True))
+
+    actual = normalize(pixels, recipe)
+    np.testing.assert_allclose(actual, reference / divisor, rtol=1e-6)
+    np.testing.assert_array_equal(actual, load_dataset(spec, tmp_path).features)
+
+
+def test_shape_signature_distinguishes_layouts_a_digest_cannot(tmp_path):
+    """Flattened and NCHW views share a byte digest; the signature must differ.
+
+    This is the provenance gap the dataset contract records: SHA-256 over a
+    byte view is invariant to reshaping, so without shape_signature a result
+    cannot name the exact array the estimator received.
+    """
+    base = {
+        "estimator": "DeepCluster",
+        "seeds": [0],
+        "dataset": {
+            "kind": "blobs",
+            "params": {
+                "n_samples": 20, "n_features": 6, "centers": 2, "random_state": 0,
+            },
+            "normalization": "unit",
+            "reshape": [1, 2, 3],
+        },
+        "parameters": {
+            "n_clusters": 2, "hidden_dim": 8, "embedding_dim": 2, "rounds": 0,
+            "n_init": 1, "device": "cpu", "deterministic": True,
+        },
+    }
+    flat = copy.deepcopy(base)
+    flat["dataset"]["flatten"] = True
+    flat["output"] = str(tmp_path / "flat.json")
+    nchw = copy.deepcopy(base)
+    nchw["dataset"]["flatten"] = False
+    nchw["output"] = str(tmp_path / "nchw.json")
+
+    flat_result = run_benchmark(_write(tmp_path, flat, "flat"))
+    nchw_result = run_benchmark(_write(tmp_path, nchw, "nchw"))
+
+    for config, result in [(flat, flat_result), (nchw, nchw_result)]:
+        bundle = load_dataset(config["dataset"], tmp_path)
+        assert bundle.provenance["shape_signature"] == result["dataset"]["shape_signature"]
+
+    # Same bytes in both layouts, so the digest cannot tell them apart.
+    assert (
+        flat_result["dataset"]["features_sha256"]
+        == nchw_result["dataset"]["features_sha256"]
+    )
+    # The signature can.
+    assert (
+        flat_result["dataset"]["shape_signature"]
+        != nchw_result["dataset"]["shape_signature"]
+    )
+    assert flat_result["dataset"]["shape_signature"] == {
+        "sample_shape": [6], "dtype": np.dtype(np.float32).str,
+    }
+    assert nchw_result["dataset"]["shape_signature"] == {
+        "sample_shape": [1, 2, 3], "dtype": np.dtype(np.float32).str,
+    }
